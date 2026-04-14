@@ -1,0 +1,105 @@
+# =============================================================================
+# LLM-Ready Protocol - Nginx Configuration Template
+#
+# This template configures nginx to route LLM-Ready requests to the backend API.
+# Replace the placeholders below with your actual configuration values.
+#
+# Usage:
+#   1. Copy this file to your nginx config directory (e.g., /etc/nginx/conf.d/)
+#   2. Replace placeholders:
+#      - {{BACKEND_PREFIX}} : NestJS global prefix (e.g., "api/v1")
+#      - {{BACKEND_URL}}    : Backend service URL (e.g., "http://szicm-api:3000")
+#      - {{HEADER_NAME}}    : HTTP header name for LLM-Ready protocol
+#                             (use lowercase with underscores for env vars)
+#   3. Restart nginx
+#
+# Environment variable example:
+#   set $backend_prefix "api/v1";
+#   set $backend_url "http://szicm-api:3000";
+#   set $llm_header "x-llm-ready";
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# LLM-Ready Protocol Internal Proxy Location
+# This location is used internally by nginx to proxy requests to the backend.
+# It is NOT accessible from external clients (internal only).
+# -----------------------------------------------------------------------------
+location /llm-proxy {
+    internal;
+
+    # Rewrite path: /llm-proxy/articles/slug -> /api/v1/articles/slug
+    rewrite ^/llm-proxy(/.*)$ {{BACKEND_PREFIX}}$1 break;
+
+    # Proxy to backend service
+    proxy_pass {{BACKEND_URL}};
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header {{HEADER_NAME}} "true";
+
+    # Timeouts
+    proxy_connect_timeout 60s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
+
+    # Allow large uploads if needed
+    client_max_body_size 100M;
+}
+
+# -----------------------------------------------------------------------------
+# Frontend Route Interception
+# When a request comes in with the X-LLM-Ready header, rewrite to internal proxy
+# -----------------------------------------------------------------------------
+location / {
+    # Check for LLM-Ready header and redirect to internal proxy
+    if ($http_{{HEADER_NAME}} = "true") {
+        rewrite ^/(.*)$ /llm-proxy/$1 last;
+    }
+
+    # Serve static files as normal
+    try_files $uri $uri/ $uri.html /index.html;
+}
+
+# -----------------------------------------------------------------------------
+# Health Check Endpoint (optional)
+# -----------------------------------------------------------------------------
+location /health {
+    access_log off;
+    return 200 "OK";
+    add_header Content-Type text/plain;
+}
+
+# -----------------------------------------------------------------------------
+# API Proxy (for regular API calls without LLM header)
+# -----------------------------------------------------------------------------
+location {{BACKEND_PREFIX}}/ {
+    proxy_pass {{BACKEND_URL}}{{BACKEND_PREFIX}}/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 60s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
+}
+
+# -----------------------------------------------------------------------------
+# Static Assets Cache Headers
+# -----------------------------------------------------------------------------
+location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+    expires 1y;
+    add_header Cache-Control "public, immutable";
+    try_files $uri =404;
+}
+
+# -----------------------------------------------------------------------------
+# Error Pages
+# -----------------------------------------------------------------------------
+error_page 404 /404.html;
+error_page 500 502 503 504 /50x.html;
+location = /50x.html {
+    root /usr/share/nginx/html;
+}
